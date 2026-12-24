@@ -40,6 +40,10 @@
 .chart-days span{text-align:center;font-size:clamp(8px,1.7vw,12px);color:var(--muted);font-variant-numeric:tabular-nums}
 @media(max-width:600px){.chart-days{display:none}.daily-chart{grid-template-rows:150px}}
 @media(max-width:500px){.daily-chart{grid-template-columns:33px minmax(0,1fr);grid-template-rows:150px auto;column-gap:2px}.chart-bars,.chart-days{gap:1px}.chart-scale span{font-size:9px}}
+
+.manual-field{display:flex;flex-direction:column;gap:6px;margin:12px 0;color:var(--muted);font-size:14px}
+.manual-field input,.manual-field select{width:100%;min-height:42px}
+.manual-time-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 </style>
 </head>
 <body>
@@ -69,7 +73,23 @@
 <div class="month"><button class="outline" id="prev" aria-label="前の月">‹</button><strong id="monthTitle"></strong><button class="outline" id="next" aria-label="次の月">›</button></div>
 <div class="panel"><h3>1日ごとの在室時間</h3><div class="daily-chart" id="chart" role="img" aria-label="日別在室時間グラフ"></div></div>
 <p id="recordError" class="error" role="alert"></p>
-<div class="panel"><h3>日別の記録</h3><div id="dayList"></div></div>
+<div class="panel">
+<div class="row"><h3>日別の記録</h3><button id="showAddRecord" class="outline">この人の記録を追加</button></div>
+<div id="addRecordPanel" class="panel hidden">
+<form id="addRecordForm">
+<h3>記録を追加</h3>
+<p class="muted">対象メンバー：<strong id="addRecordPerson"></strong></p>
+<label class="manual-field">日付<input id="addRecordDate" type="date" required></label>
+<div class="manual-time-row">
+<label class="manual-field">開始時刻<input id="addRecordStart" type="time" required></label>
+<label class="manual-field">終了時刻<input id="addRecordEnd" type="time" required></label>
+</div>
+<p id="addRecordError" class="error" role="alert"></p>
+<div class="row"><button id="saveAddRecord" class="primary" type="submit">記録する</button><button id="cancelAddRecord" class="outline" type="button">キャンセル</button></div>
+</form>
+</div>
+<div id="dayList"></div>
+</div>
 
 </section>
 <section id="settings" class="hidden">
@@ -89,11 +109,13 @@
 'use strict';
 async function startStudyRoom(){
  const initial=await openStudyRoom();
+ const readOnly=!!initial.readOnly;
  document.getElementById('appMain').hidden=false;
  document.querySelector('nav.bottom').hidden=false;
  document.getElementById('loginPanel')?.remove();
  const colors=['#dbe8dc','#dbe7f4','#f2dfc7','#f1dcd9','#e4def2','#d4e9e7','#ece4c8'];
  const members=Object.keys(initial.states).map((name,i)=>({name,last:name.split('　')[0],color:colors[i%colors.length]}));
+ if(initial.readOnly){const note=document.createElement('p');note.className='notice';note.textContent='閲覧専用 URL で開いています。入退室の変更や記録の追加はできません。';document.querySelector('#management .head').after(note)}
 const $=id=>document.getElementById(id);
 const hosted=true;
 const prefix=hosted?'studyroom-web-':'studyroom-demo-';
@@ -152,8 +174,8 @@ function renderRoom(){
  }
  let {b,badge,d}=card;
  if(card.photo!==photos[m.name]){let face=avatar(m);card.face.replaceWith(face);card.face=face;card.photo=photos[m.name]}
- b.className='card'+(present?' present':'');b.disabled=busy||!connected;
- b.setAttribute('aria-label',m.name+' '+(present?'在室中、退室':'退室中、入室'));
+ b.className='card'+(present?' present':'');b.disabled=busy||!connected||readOnly;
+ b.setAttribute('aria-label',m.name+' '+(present?'在室中':'退室中')+(readOnly?'':'、'+(present?'退室':'入室')));
  let label=present?'● 在室中':'退室中';if(badge.textContent!==label)badge.textContent=label;
  let elapsed='滞在　'+duration(s);if(d.textContent!==elapsed)d.textContent=elapsed;
  });
@@ -169,7 +191,7 @@ async function refreshRoom(){
  finally{roomRefreshing=false;if(revision===roomRevision)renderRoom()}
 }
 async function setRoom(m,status){
- if(busy||!connected)return;roomRevision++;busy=true;renderRoom();
+ if(readOnly||busy||!connected)return;roomRevision++;busy=true;renderRoom();
  try{let r=await call('set',{name:m.name,status});states=r.states;connected=true;$('roomError').textContent='';if(!notifyEnabled)toast(m.last+' さんの'+status+'を記録しました')}
  catch(e){connected=false;$('roomError').textContent='送信結果を確認できません。更新してください。 '+e.message}
  finally{busy=false;renderRoom();if(notifyEnabled)pollAlerts()}
@@ -296,7 +318,7 @@ function renderTimeline(mode){
   if(d!==day){let h=document.createElement('div');h.className='timeline-date';h.textContent=d;list.append(h);day=d}
   let row=document.createElement('div');row.className='timeline-event';row.dataset.eventId=String(e.id);
   let time=document.createElement('time');time.dateTime=new Date(e.time).toISOString();time.textContent=eventTime(e.time);
-  let name=span('event-name',e.name), status=span('event-status '+(e.status==='入室'?'enter':'exit'),e.status);
+  let name=span('event-name',e.name), status=span('event-status '+(e.status.indexOf('入室')===0?'enter':'exit'),e.status);
   row.append(time,name,status);list.append(row);
  });
  $('olderTimeline').classList.toggle('hidden',!hasOlder&&!timelineMore&&!timelineExpanded);
@@ -385,7 +407,7 @@ const icons={
  records:'<path d="M3 21h18M6 17v-6h3v6m3 0V5h3v12m3 0V9h3v8"/>',
  settings:'<path d="M9 3h6l1 3 3 1 2 4-2 3 1 3-4 3-3-1-3 2-4-3 1-3-3-3 2-5 3-1z"/><circle cx="12" cy="12" r="3"/>'
 };
-const labels={management:'入退室管理',timeline:'タイムライン',records:'記録',settings:'設定'};
+const labels=readOnly?{management:'入退室状況',timeline:'タイムライン',records:'記録'}:{management:'入退室管理',timeline:'タイムライン',records:'記録',settings:'設定'};
 function showPage(p){page=p;Object.keys(labels).forEach(k=>$(k).classList.toggle('hidden',k!==p));document.querySelectorAll('.nav').forEach(b=>{b.classList.toggle('active',b.dataset.page===p);b.setAttribute('aria-current',b.dataset.page===p?'page':'false')});window.scrollTo(0,0);if(p==='management')refreshRoom();if(p==='timeline'){timelineExpanded=false;renderTimeline('enter');timelineJumpToEnd=true;unread=0;updateBadge();syncTimeline('latest')}if(p==='records'){renderRecords();loadRecords()}if(p==='settings'){renderPhotos()}}
 Object.entries(labels).forEach(([k,label])=>{let b=document.createElement('button');b.className='nav';b.dataset.page=k;b.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+icons[k]+'</svg><span>'+label+'</span>';b.onclick=()=>showPage(k);if(k==='timeline'){let badge=document.createElement('span');badge.id='navUnread';badge.className='nav-badge hidden';b.append(badge)}$('nav').append(b)});
 function renderPhotos(){
@@ -398,6 +420,27 @@ function renderPhotos(){
 }
 function resize(file){return new Promise((resolve,reject)=>{let url=URL.createObjectURL(file),img=new Image();img.onload=()=>{try{let c=document.createElement('canvas');c.width=c.height=256;let x=c.getContext('2d'),s=Math.min(img.width,img.height);x.drawImage(img,(img.width-s)/2,(img.height-s)/2,s,s,0,0,256,256);resolve(c.toDataURL('image/jpeg',.75))}catch(e){reject(e)}finally{URL.revokeObjectURL(url)}};img.onerror=()=>{URL.revokeObjectURL(url);reject(Error('画像を読み込めません'))};img.src=url})}
 $('memberSelect').onchange=e=>{selected=e.target.value;renderRecords()};members.forEach(m=>{let o=document.createElement('option');o.value=m.name;o.textContent=m.name;$('memberSelect').append(o)});
+if(readOnly){$('showAddRecord').hidden=true;$('addRecordPanel').hidden=true}
+$('showAddRecord').onclick=()=>{
+ if(readOnly)return;
+ $('addRecordPanel').classList.remove('hidden');$('addRecordDate').value=jstDay();
+ $('addRecordDate').max=jstDay();$('addRecordPerson').textContent=selected;$('addRecordError').textContent='';
+};
+$('cancelAddRecord').onclick=()=>{$('addRecordPanel').classList.add('hidden');$('addRecordError').textContent=''};
+$('addRecordForm').onsubmit=async e=>{
+ e.preventDefault();if(busy)return;
+ let button=$('saveAddRecord');button.disabled=true;$('addRecordError').textContent='';
+ try{
+  let r=await call('addRecord',{name:selected,date:$('addRecordDate').value,
+    start:$('addRecordStart').value,end:$('addRecordEnd').value});
+  states=r.states||states;records=r.records||records;connected=true;
+  $('recordError').textContent='';renderRecords();renderRoom();
+  $('addRecordPanel').classList.add('hidden');$('addRecordForm').reset();
+  toast('追加記録を保存しました');syncTimeline('latest');
+ }catch(err){$('addRecordError').textContent=err.message||'記録を保存できませんでした'}
+ finally{button.disabled=false}
+};
+
 $('prev').onclick=()=>shiftMonth(-1);$('next').onclick=()=>{if(month<jstDay().slice(0,7))shiftMonth(1)};
 $('refresh').onclick=refreshRoom;$('refreshRecords').onclick=loadRecords;
 showPage('management');renderRoom();tick();refreshRoom();setInterval(tick,1000);
